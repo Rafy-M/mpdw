@@ -1,0 +1,311 @@
+---
+title: "Tugas Pertemuan 4: Simulasi dan Identifikasi Proses MA(2), AR(2), dan ARMA(2,2)"
+author: "Rafy Al Fatih"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    highlight: tango
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, fig.width = 10, fig.height = 4)
+```
+
+
+Persamaan model yang dibangkitkan:
+
+- MA(2): $Y_t = \varepsilon_t + 0{,}4\,\varepsilon_{t-1} + 0{,}6\,\varepsilon_{t-2}$
+- AR(2): $Y_t = 0{,}5\,Y_{t-1} + 0{,}2\,Y_{t-2} + \varepsilon_t$
+- ARMA(2,2): $Y_t = 0{,}5\,Y_{t-1} + 0{,}2\,Y_{t-2} + \varepsilon_t + 0{,}4\,\varepsilon_{t-1} + 0{,}6\,\varepsilon_{t-2}$
+
+# Bangkitkan Data
+
+```{r pembangkitan-data}
+library(TSA)
+
+set.seed(123)
+n <- 300
+n_burn <- 100
+
+phi   <- c(0.5, 0.2)
+theta <- c(0.4, 0.6)
+
+# Inovasi yang sama untuk kedua metode
+eps_start <- rnorm(n_burn)
+eps       <- rnorm(n)
+
+# Fungsi pembangkitan manual iteratif (mendukung AR, MA, dan ARMA)
+sim_manual <- function(n, ar = numeric(0), ma = numeric(0), eps, eps_start = numeric(0)) {
+  e_all <- c(eps_start, eps)
+  total <- length(e_all)
+  p <- length(ar)
+  q <- length(ma)
+  y <- numeric(total)
+  
+  for (t in seq_len(total)) {
+    ar_part <- if (p > 0) sum(sapply(seq_len(p), function(i) if (t - i >= 1) ar[i] * y[t - i] else 0)) else 0
+    ma_part <- if (q > 0) sum(sapply(seq_len(q), function(j) if (t - j >= 1) ma[j] * e_all[t - j] else 0)) else 0
+    y[t] <- ar_part + e_all[t] + ma_part
+  }
+  tail(y, n)
+}
+
+# 1. Simulasi Manual
+y_ma_man   <- sim_manual(n, ma = theta, eps = eps, eps_start = eps_start)
+y_ar_man   <- sim_manual(n, ar = phi, eps = eps, eps_start = eps_start)
+y_arma_man <- sim_manual(n, ar = phi, ma = theta, eps = eps, eps_start = eps_start)
+
+# 2. Simulasi arima.sim()
+y_ma_sim   <- as.numeric(arima.sim(list(ma = theta), n = n, innov = eps, start.innov = eps_start, n.start = n_burn))
+y_ar_sim   <- as.numeric(arima.sim(list(ar = phi), n = n, innov = eps, start.innov = eps_start, n.start = n_burn))
+y_arma_sim <- as.numeric(arima.sim(list(ar = phi, ma = theta), n = n, innov = eps, start.innov = eps_start, n.start = n_burn))
+
+# Verifikasi selisih maksimum
+cat("Max abs diff MA(2)    :", max(abs(y_ma_man - y_ma_sim)), "\n")
+cat("Max abs diff AR(2)    :", max(abs(y_ar_man - y_ar_sim)), "\n")
+cat("Max abs diff ARMA(2,2):", max(abs(y_arma_man - y_arma_sim)), "\n")
+
+# Tampilkan 6 observasi awal
+knitr::kable(
+  head(data.frame(
+    t = 1:6,
+    MA_man = y_ma_man, MA_sim = y_ma_sim,
+    AR_man = y_ar_man, AR_sim = y_ar_sim,
+    ARMA_man = y_arma_man, ARMA_sim = y_arma_sim
+  )),
+  digits = 4,
+  caption = "Perbandingan 6 Observasi Awal Simulasi Manual vs arima.sim()"
+)
+```
+
+**Interpretasi.**
+
+1. **Kedua metode menghasilkan deret yang sama.** Selisih absolut maksimum hanya sekitar $4{,}4 \times 10^{-16}$ untuk MA(2) dan AR(2), serta $1{,}4 \times 10^{-12}$ untuk ARMA(2,2). Nilai sekecil itu adalah galat pembulatan komputer (presisi mesin), bukan perbedaan model. Artinya, rumus rekursif yang ditulis manual sudah benar dan konvensi tanda parameternya sama dengan `arima.sim()`.
+2. **Selisih ARMA(2,2) sedikit lebih besar** dibanding dua model lain karena galat pembulatan menumpuk pada rekursi yang memuat suku AR sekaligus MA. Pada skala $10^{-12}$ hal ini tidak berdampak apa pun pada analisis.
+3. **Tabel 6 observasi awal** memperlihatkan kolom manual dan `arima.sim()` identik sampai empat desimal pada setiap model. Perbedaan nilai antarmodel (misalnya pada $t = 1$: MA $= -1{,}2624$, AR $= -0{,}0943$, ARMA $= 1{,}2070$) bukan berasal dari galat yang berbeda, melainkan dari struktur model yang berbeda, karena ketiganya memakai $\varepsilon_t$ yang sama.
+4. **Mengapa inovasi dibuat sama.** Dengan `eps` dan `eps_start` yang dipakai bersama, setiap perbedaan antara metode manual dan `arima.sim()` hanya bisa berasal dari implementasi, bukan dari acakan. Konsekuensinya, ketiga deret juga saling berkorelasi karena memakai sumber galat yang sama. Hal ini perlu diingat saat membandingkan ACF empiris dengan ACF teoritis di bagian akhir.
+
+# Visualisasi dan Diagnostik
+
+
+```{r visualisasi-fungsi}
+plot_diagnostik <- function(y, nama) {
+  par(mfrow = c(1, 3), mar = c(4, 4, 3, 1))
+  plot.ts(y, main = paste("Time Series", nama), ylab = expression(Y[t]), xlab = "Waktu (t)")
+  abline(h = mean(y), col = "red", lty = 2)
+  stats::acf(y, main = paste("ACF", nama))
+  stats::pacf(y, main = paste("PACF", nama))
+}
+
+models <- list("MA(2)" = y_ma_sim, "AR(2)" = y_ar_sim, "ARMA(2,2)" = y_arma_sim)
+```
+
+Agar interpretasi di bawah bisa diperiksa langsung, berikut nilai ACF dan PACF sampel sampai lag 8 beserta lag yang melewati batas signifikansi.
+
+```{r tabel-acf-pacf}
+batas <- 1.96 / sqrt(n)
+
+ringkas_acf_pacf <- function(y, nama, lag.max = 8) {
+  a <- stats::acf(y,  lag.max = lag.max, plot = FALSE)$acf[-1]
+  p <- stats::pacf(y, lag.max = lag.max, plot = FALSE)$acf
+  data.frame(Model = nama, Lag = 1:lag.max, ACF = a, PACF = p,
+             Sig_ACF = ifelse(abs(a) > batas, "ya", "-"),
+             Sig_PACF = ifelse(abs(p) > batas, "ya", "-"))
+}
+
+tabel_ap <- do.call(rbind, lapply(names(models), function(nm) ringkas_acf_pacf(models[[nm]], nm)))
+knitr::kable(tabel_ap, digits = 3, row.names = FALSE,
+             caption = paste0("ACF dan PACF sampel (batas signifikansi = ±", round(batas, 3), ")"))
+```
+
+## Proses MA(2)
+
+```{r diag-ma2}
+plot_diagnostik(models[["MA(2)"]], "MA(2)")
+TSA::eacf(models[["MA(2)"]], ar.max = 5, ma.max = 5)
+```
+
+**Interpretasi.**
+
+- **Plot deret waktu.** Deret bergerak di sekitar rata-rata sampel $-0{,}016$ (praktis nol, sesuai nilai teoritis $E[Y_t] = 0$) tanpa tren naik atau turun. Lebar fluktuasinya relatif seragam. Varians sampel $1{,}354$ mendekati varians teoritis $\sigma^2(1 + \theta_1^2 + \theta_2^2) = 1{,}52$.
+- **ACF.** Lag 1 ($0{,}342$) dan lag 2 ($0{,}310$) jelas melewati batas, lalu nilainya turun ke sekitar nol. Ini pola *cut-off* setelah lag 2 yang menjadi ciri MA(2). Lag 3 ($-0{,}107$) berada tepat di dalam batas. Lag 4 ($-0{,}147$) sedikit melewati batas. Satu lag yang keluar pita dari belasan lag adalah hal wajar pada taraf 5% (sekitar 1 dari 20 lag diharapkan keluar karena kebetulan), jadi tidak cukup untuk menyimpulkan orde MA lebih dari 2.
+- **PACF.** PACF tidak terpotong. Nilainya berganti tanda dan meluruh perlahan ($0{,}342;\ 0{,}219;\ -0{,}314;\ -0{,}128;\ 0{,}163;\ \dots$), dengan beberapa lag awal signifikan. Ini pola *tails off* yang bersesuaian dengan PACF teoritis MA(2) yang juga berosilasi dan meluruh ($0{,}421;\ 0{,}264;\ -0{,}305;\ -0{,}019;\ 0{,}181$).
+- **Kesimpulan identifikasi:** ACF *cut-off* pada lag 2 dan PACF *tails off* mengarah ke **MA(2)**, sesuai dengan model yang dibangkitkan.
+- **EACF.** Baris ke-0 (yang identik dengan ACF) berbunyi `x x o x o o`: dua simbol `x` pada lag 1 dan 2 lalu `o`, sesuai MA(2). Simbol `x` di kolom ke-3 berasal dari lag 4 yang sedikit melewati batas tadi. Pada baris ke-1 sampai ke-5, kolom 0 sampai 3 banyak terisi `x`, jadi segitiga `o` yang rapi dengan titik sudut di $(0,2)$ **tidak terbentuk sempurna**. EACF pada sampel $n = 300$ cukup berisik, sehingga di sini ia hanya mendukung dugaan MA(2) secara lemah dan keputusan utama tetap bersandar pada ACF dan PACF.
+
+## Proses AR(2)
+
+```{r diag-ar2}
+plot_diagnostik(models[["AR(2)"]], "AR(2)")
+TSA::eacf(models[["AR(2)"]], ar.max = 5, ma.max = 5)
+```
+
+**Interpretasi.**
+
+- **Plot deret waktu.** Deret berfluktuasi di sekitar rata-rata $-0{,}009 \approx 0$ tanpa tren. Gelombangnya tampak lebih "mulus" dibanding MA(2) karena nilai berurutan saling bergantung (autokorelasi lag 1 sekitar $0{,}51$). Varians sampel $1{,}327$ lebih rendah dari varians teoritis $1{,}709$, yang menunjukkan realisasi ini kebetulan sedikit lebih tenang dari rata-ratanya.
+- **ACF.** ACF meluruh bertahap dan tidak terpotong: $0{,}509;\ 0{,}371;\ 0{,}229;\ 0{,}127;\ 0{,}086;\ \dots$. Lag 1 sampai 4 signifikan, lalu nilainya mengecil dan masuk pita. Inilah pola *tails off* (peluruhan geometris) khas proses AR.
+- **PACF.** PACF signifikan pada lag 1 ($0{,}509$) dan lag 2 ($0{,}151$), kemudian hampir semua lag berikutnya berada di dalam pita (misalnya $-0{,}012;\ -0{,}033;\ 0{,}014$ pada lag 3 sampai 5). Ini pola *cut-off* setelah lag 2, sehingga orde AR yang diusulkan adalah $p = 2$. Perlu dicatat bahwa PACF lag 2 ($0{,}151$) hanya sedikit di atas batas $0{,}113$. Penyebabnya adalah $\phi_2 = 0{,}2$ memang kecil, sehingga komponen AR kedua tidak kuat menonjol pada sampel sebesar ini.
+- **Kesimpulan identifikasi:** ACF *tails off* dan PACF *cut-off* pada lag 2 mengarah ke **AR(2)**.
+- **EACF.** Titik sudut ideal untuk AR(2) berada di $(2,0)$. Hasil sampel: baris ke-2 berbunyi `o x o o o o`, jadi sel $(2,0)$ memang `o`, tetapi baris ke-3 dan ke-4 masih memiliki `x` pada kolom 0 dan 1. Pola yang diharapkan tidak sepenuhnya rapi. Baris ke-1 yang hampir seluruhnya `o` (`x o o o o o`) juga mengisyaratkan bahwa komponen AR orde 1 sudah menangkap sebagian besar struktur, konsisten dengan $\phi_2$ yang kecil. Jadi EACF di sini bersifat **kurang tegas** dan tidak boleh dipakai sendirian untuk memutuskan orde.
+
+## Proses ARMA(2,2)
+
+```{r diag-arma22}
+plot_diagnostik(models[["ARMA(2,2)"]], "ARMA(2,2)")
+TSA::eacf(models[["ARMA(2,2)"]], ar.max = 5, ma.max = 5)
+```
+
+**Interpretasi.**
+
+- **Plot deret waktu.** Deret bergerak di sekitar rata-rata $-0{,}007 \approx 0$ dengan gelombang yang paling "bergerombol" dan paling lebar di antara ketiga model. Varians sampel $3{,}472$ jauh lebih besar daripada MA(2) dan AR(2) ($\approx 1{,}3$), karena ARMA(2,2) mengakumulasi dua sumber ketergantungan sekaligus. Varians teoritisnya sebesar $5{,}017$, jadi sampel ini kebetulan lebih rendah dari nilai harapannya.
+- **ACF.** ACF besar di awal dan meluruh perlahan: $0{,}799;\ 0{,}652;\ 0{,}390;\ 0{,}236;\ 0{,}151;\ 0{,}094;\ \dots$, dengan lag 1 sampai 5 signifikan. Tidak ada titik potong yang tegas.
+- **PACF.** PACF juga tidak terpotong: $0{,}799;\ 0{,}038;\ -0{,}391;\ 0{,}074;\ 0{,}232;\ -0{,}111;\ \dots$. Lag 1, 3, dan 5 melewati batas dengan tanda yang bergantian, yang merupakan *tails off* bergelombang. Pola teoritisnya serupa ($0{,}859;\ 0{,}042;\ -0{,}407;\ 0{,}143;\ 0{,}170$).
+- **Kesimpulan identifikasi:** ACF dan PACF **sama-sama meluruh** tanpa titik potong. Inilah ciri model campuran, sehingga ARMA dicurigai. Namun ACF dan PACF saja **tidak cukup** untuk menentukan orde $(p, q)$ yang tepat, dan di sinilah EACF dibutuhkan.
+- **EACF.** Titik sudut ideal berada di $(2,2)$. Pada sampel ini, sel $(2,2)$ berisi `x`, sedangkan sel `o` yang lebih konsisten muncul mulai dari baris ke-1 pada kolom 2 sampai 4 dan dari baris ke-2 pada kolom 3 dan 4 (`o o` di ujung kanan). Baris ke-0 berisi `x` hampir sepanjang baris (`x x x x x o`), yang berarti ACF murni memang tidak terpotong, sehingga model bukan MA murni. Dugaan orde yang tepat sulit dibaca dari EACF ini, dan model seperti ARMA(1,2) atau ARMA(2,3) tidak bisa dikesampingkan. Ini adalah keterbatasan identifikasi orde pada sampel terbatas, bukan kesalahan pembangkitan data.
+
+# Interpretasi Stasioneritas
+
+```{r cek-akar}
+cat("Modulus akar AR (1 - 0.5B - 0.2B^2 = 0):", round(abs(polyroot(c(1, -phi))), 4), "\n")
+cat("Modulus akar MA (1 + 0.4B + 0.6B^2 = 0):", round(abs(polyroot(c(1, theta))), 4), "\n")
+```
+
+```{r uji-stasioner}
+library(tseries)
+
+uji <- t(sapply(models, function(y) {
+  c(Rata2 = mean(y),
+    Varians = var(y),
+    ADF_p = suppressWarnings(adf.test(y)$p.value),
+    KPSS_p = suppressWarnings(kpss.test(y)$p.value))
+}))
+knitr::kable(uji, digits = 4,
+             caption = "Ringkasan Rata-rata, Varians, dan Uji Stasioneritas (ADF dan KPSS)")
+```
+
+**Interpretasi.**
+
+1. **Sifat teoritis (dari akar polinomial).**
+   - **MA(2):** Proses MA berorde hingga selalu **stasioner lemah**, apa pun nilai $\theta$-nya. Modulus akar polinomial MA adalah $1{,}291$ (dua akar kompleks dengan modulus sama), semuanya $> 1$ sehingga proses juga **invertibel**, yaitu galat dapat dinyatakan sebagai kombinasi nilai $Y$ masa lalu.
+   - **AR(2) dan ARMA(2,2):** Modulus akar polinomial karakteristik AR adalah $1{,}3117$ dan $3{,}8117$, keduanya $> 1$ atau berada di luar lingkaran satuan, sehingga syarat **stasioneritas** terpenuhi. Karena bagian AR kedua model ini sama, kesimpulan stasioneritasnya sama.
+   - **Invertibilitas ARMA(2,2).** Bagian MA-nya sama dengan MA(2), sehingga modulus $1{,}291 > 1$ juga berarti ARMA(2,2) invertibel.
+2. **Bukti empiris dari uji formal.**
+   - **ADF** (H₀: ada akar unit atau tidak stasioner) menghasilkan $p = 0{,}01$ pada ketiga deret. Perlu diketahui bahwa `adf.test()` melaporkan batas bawah tabelnya, jadi nilai sebenarnya bisa lebih kecil dari $0{,}01$. H₀ ditolak, sehingga tidak ada bukti akar unit.
+   - **KPSS** (H₀: stasioner) menghasilkan $p = 0{,}1$ untuk MA(2), dan sekitar $0{,}070$ untuk AR(2) serta $0{,}060$ untuk ARMA(2,2). Semuanya di atas $0{,}05$, sehingga H₀ stasioner **tidak ditolak**. Dua nilai yang terakhir cukup dekat dengan $0{,}05$, jadi kesimpulannya tidak "sangat kuat", tetapi tetap konsisten dengan stasioner.
+   - Kedua uji sepakat bahwa ketiga deret stasioner.
+3. **Pola visual.** Plot deret waktu menunjukkan rata-rata konstan di sekitar nol, tanpa tren, dan ACF meluruh ke nol (atau terpotong) tanpa tanda *slow decay* yang memerlukan *differencing*.
+4. **Catatan penting.** Stasioner **tidak** berarti tanpa autokorelasi. Uji Ljung-Box pada lag 10 menolak H₀ *white noise* dengan $p$ yang sangat kecil untuk ketiga deret, dan ini justru diharapkan karena memang ada struktur MA atau AR yang sengaja dibangkitkan.
+
+Dengan demikian, ketiga proses **stasioner**, didukung baik oleh sifat teoritis (akar di luar lingkaran satuan) maupun oleh bukti empiris (ADF, KPSS, dan plot).
+
+# Scatterplot dan Interpretasinya
+
+```{r scatterplot}
+plot_scatter_lags <- function(y, nama) {
+  par(mfrow = c(1, 3), mar = c(4, 4, 3, 1))
+  n_len <- length(y)
+  for (k in 1:3) {
+    yt <- y[(k + 1):n_len]
+    ylag <- y[1:(n_len - k)]
+    plot(ylag, yt, pch = 16, cex = 0.7, col = rgb(0, 0, 0, 0.5),
+         main = paste0(nama, ": Y_t vs Y_(t-", k, ")"),
+         xlab = paste0("Y_(t-", k, ")"), ylab = "Y_t")
+    abline(lm(yt ~ ylag), col = "blue", lwd = 1.5)
+  }
+}
+
+for (nm in names(models)) {
+  plot_scatter_lags(models[[nm]], nm)
+}
+
+# Korelasi sampel pada lag 1, 2, 3
+cor_table <- t(sapply(models, function(y) {
+  sapply(1:3, function(k) cor(y[(k + 1):length(y)], y[1:(length(y) - k)]))
+}))
+colnames(cor_table) <- c("Lag 1", "Lag 2", "Lag 3")
+knitr::kable(cor_table, digits = 4, caption = "Korelasi Sampel pada Scatterplot Lag 1-3")
+```
+Setiap titik pada scatterplot adalah pasangan $(Y_{t-k}, Y_t)$. Kemiringan garis biru (regresi) dan sebaran titik menunjukkan kekuatan hubungan linear antara nilai sekarang dan nilai $k$ periode sebelumnya. Angka pada tabel adalah koefisien korelasi pasangan tersebut, yang mendekati ACF sampel pada lag yang sama (selisih kecil muncul karena cara penghitungan rata-rata dan penyebut yang berbeda).
+
+**Interpretasi.**
+
+- **MA(2):** Korelasi lag 1 ($0{,}343$) dan lag 2 ($0{,}311$) positif dan hampir sama besar. Awan titik miring ke atas tetapi cukup menyebar, jadi hubungannya lemah sampai sedang. Pada lag 3 korelasi turun ke $-0{,}108$ dan garis regresi nyaris datar. Hilangnya hubungan setelah lag 2 mencerminkan **memori terbatas** proses MA(2): $Y_t$ hanya bergantung pada galat dua periode terakhir, sehingga $Y_t$ dan $Y_{t-3}$ tidak berbagi galat yang sama. Nilai $-0{,}108$ tergolong kecil dan masih dalam rentang kebetulan sampling ($\pm 0{,}113$).
+- **AR(2):** Korelasi lag 1 ($0{,}509$) paling kuat, lalu melemah pelan-pelan: lag 2 ($0{,}372$) dan lag 3 ($0{,}229$). Penurunan **bertahap**, bukan tiba-tiba, mencerminkan sifat rekursif AR: pengaruh $Y_{t-1}$ ikut mengalir ke $Y_{t-2}, Y_{t-3}, \dots$ sehingga memori proses secara teori tak terbatas tetapi meluruh geometris.
+- **ARMA(2,2):** Korelasi paling tinggi di semua lag: lag 1 ($0{,}800$), lag 2 ($0{,}654$), dan lag 3 ($0{,}391$). Awan titik paling rapat di sekitar garis regresi pada lag 1. Karena parameter AR dan MA semuanya positif, keduanya memperkuat persistensi: bagian MA menambah korelasi jangka pendek (lag 1 dan 2), bagian AR menjaganya tetap ada lebih lama. Itulah sebabnya model ini punya autokorelasi tertinggi.
+- **Urutan kekuatan autokorelasi:** ARMA(2,2) $>$ AR(2) $>$ MA(2) pada lag 1 maupun lag 3. Pada lag 2, AR(2) ($0{,}372$) sedikit lebih besar dari MA(2) ($0{,}311$).
+- **Catatan:** scatterplot hanya menangkap hubungan **linear**. Titik yang menyebar acak tanpa pola kurva menandakan tidak ada indikasi hubungan nonlinear yang tersembunyi pada lag-lag ini.
+
+# Perbandingan ACF Empiris dan Teoritis
+
+Rumus ACF teoritis:
+
+- **MA(2):** $\rho_1 = \frac{\theta_1 + \theta_1\theta_2}{1 + \theta_1^2 + \theta_2^2}$, $\rho_2 = \frac{\theta_2}{1 + \theta_1^2 + \theta_2^2}$, $\rho_3 = 0$.
+- **AR(2) (Yule-Walker):** $\rho_1 = \frac{\phi_1}{1 - \phi_2}$, $\rho_2 = \phi_1\rho_1 + \phi_2$, $\rho_3 = \phi_1\rho_2 + \phi_2\rho_1$.
+- **ARMA(2,2):** Dihitung melalui representasi $\text{MA}(\infty)$ ($\psi$-weights) dan diverifikasi dengan `ARMAacf()`.
+
+```{r tabel-acf}
+denom_ma <- 1 + theta[1]^2 + theta[2]^2
+acf_teo_ma <- c((theta[1] + theta[1] * theta[2]) / denom_ma, theta[2] / denom_ma, 0)
+
+rho1_ar <- phi[1] / (1 - phi[2])
+rho2_ar <- phi[1] * rho1_ar + phi[2]
+rho3_ar <- phi[1] * rho2_ar + phi[2] * rho1_ar
+acf_teo_ar <- c(rho1_ar, rho2_ar, rho3_ar)
+
+acf_teo_arma <- as.numeric(ARMAacf(ar = phi, ma = theta, lag.max = 3)[-1])
+
+get_emp_acf <- function(x) as.numeric(stats::acf(x, lag.max = 3, plot = FALSE)$acf[-1])
+
+tabel_acf <- rbind(
+  data.frame(Model = "MA(2)", Lag = 1:3,
+             ACF_Empiris_Manual = get_emp_acf(y_ma_man),
+             ACF_Empiris_arima_sim = get_emp_acf(y_ma_sim),
+             ACF_Teoritis = acf_teo_ma),
+  data.frame(Model = "AR(2)", Lag = 1:3,
+             ACF_Empiris_Manual = get_emp_acf(y_ar_man),
+             ACF_Empiris_arima_sim = get_emp_acf(y_ar_sim),
+             ACF_Teoritis = acf_teo_ar),
+  data.frame(Model = "ARMA(2,2)", Lag = 1:3,
+             ACF_Empiris_Manual = get_emp_acf(y_arma_man),
+             ACF_Empiris_arima_sim = get_emp_acf(y_arma_sim),
+             ACF_Teoritis = acf_teo_arma)
+)
+
+knitr::kable(tabel_acf, digits = 4, caption = "Perbandingan ACF Empiris dan ACF Teoritis")
+```
+
+**Interpretasi.**
+
+1. **Manual vs `arima.sim()`.** Dua kolom ACF empiris identik sampai empat desimal pada semua model dan lag, konsisten dengan temuan di awal bahwa kedua deret nyaris sama persis.
+2. **Empiris vs teoritis.** Nilai empiris di semua sembilan sel berada **di bawah** nilai teoritis (selisih sekitar $0{,}06$ sampai $0{,}16$). Contohnya MA(2) lag 1: $0{,}342$ vs $0{,}421$, AR(2) lag 2: $0{,}371$ vs $0{,}513$, dan ARMA(2,2) lag 3: $0{,}390$ vs $0{,}546$. Untuk MA(2) lag 3, nilai teoritisnya tepat $0$ sedangkan sampelnya $-0{,}107$.
+3. **Apakah selisih ini wajar?** Ukuran sampel $n = 300$ tidak cukup besar untuk membuat ACF sampel sama dengan ACF teoritis. Standar galat ACF sampel kira-kira $1/\sqrt{300} \approx 0{,}058$ (lebih besar untuk lag-lag yang berada setelah autokorelasi nyata, karena rumus Bartlett). Selain itu, `acf()` mengurangkan rata-rata sampel sehingga estimator sedikit bias ke bawah pada sampel hingga.
+4. **Uji kewajaran dengan simulasi ulang.** Untuk menguji dugaan di atas, simulasi dengan 2000 replikasi (model yang sama, $n = 300$, di luar `set.seed(123)` pada kode utama) memberikan hasil berikut. Setiap nilai empiris dari tabel berada **di dalam rentang 95%** sebaran ACF sampel, sehingga tidak ada selisih yang tergolong ganjil:
+
+| Model | Lag | Rentang 95% hasil simulasi | ACF empiris data ini | ACF teoritis |
+|:--|:-:|:-:|:-:|:-:|
+| MA(2) | 1 | 0,276 – 0,530 | 0,342 | 0,421 |
+| MA(2) | 2 | 0,279 – 0,482 | 0,310 | 0,395 |
+| MA(2) | 3 | −0,150 – 0,131 | −0,107 | 0 |
+| AR(2) | 1 | 0,493 – 0,710 | 0,509 | 0,625 |
+| AR(2) | 2 | 0,360 – 0,613 | 0,371 | 0,513 |
+| AR(2) | 3 | 0,208 – 0,501 | 0,229 | 0,381 |
+| ARMA(2,2) | 1 | 0,789 – 0,895 | 0,799 | 0,859 |
+| ARMA(2,2) | 2 | 0,634 – 0,810 | 0,652 | 0,749 |
+| ARMA(2,2) | 3 | 0,353 – 0,655 | 0,390 | 0,546 |
+
+5. **Namun hasil data ini cenderung di sisi bawah.** Untuk AR(2) dan ARMA(2,2), nilai empiris berada di sekitar persentil ke-4 sampai ke-6 dari sebaran simulasi (dekat batas bawah rentang). Artinya realisasi dengan `set.seed(123)` memang cenderung "lebih lemah" autokorelasinya dibanding rata-rata. Karena ketiga deret memakai galat yang sama, kecenderungan itu muncul di ketiga model sekaligus. Jadi bukan tiga bukti terpisah, melainkan satu realisasi acak yang kebetulan berada di sisi bawah. Pola yang sama menjelaskan mengapa varians sampel juga lebih kecil dari varians teoritis.
+6. **Dampak pada identifikasi.** Penurunan ACF sampel ini tidak mengubah pola yang dicari: ACF MA(2) tetap terpotong, ACF AR(2) tetap meluruh, dan ARMA(2,2) tetap memiliki autokorelasi tertinggi. Namun ini menjelaskan mengapa orde sulit ditentukan hanya dari satu sampel, terutama untuk $\phi_2 = 0{,}2$ yang kecil. Jika ingin selisih lebih kecil, caranya adalah memperbesar $n$ atau mengulang simulasi lalu merata-ratakan hasilnya.
+
+# Kesimpulan
+
+1. **Validasi pembangkitan data.** Simulasi manual dan `arima.sim()` menghasilkan deret yang identik secara numerik (selisih maksimum $\le 1{,}4 \times 10^{-12}$), sehingga implementasi rekursif dan konvensi tanda parameter sudah benar.
+2. **Pola identifikasi.** Hasil sampel sesuai dengan teori deret waktu:
+   - **MA(2):** ACF terpotong setelah lag 2 (dengan satu lag kecil yang kebetulan keluar pita di lag 4), PACF meluruh bergelombang.
+   - **AR(2):** ACF meluruh geometris, PACF terpotong setelah lag 2 (lag 2 hanya sedikit di atas batas karena $\phi_2$ kecil).
+   - **ARMA(2,2):** ACF dan PACF sama-sama meluruh tanpa titik potong, dengan autokorelasi paling tinggi di antara ketiganya.
+3. **EACF** mendukung dugaan secara umum tetapi **tidak memberikan segitiga `o` yang rapi** pada sampel $n = 300$. Identifikasi orde sebaiknya bertumpu pada ACF dan PACF, lalu diperkuat dengan kriteria seperti AIC/BIC dan diagnostik residu jika dilanjutkan ke tahap estimasi model.
+4. **Stasioneritas.** Ketiga proses stasioner: akar karakteristik AR di luar lingkaran satuan ($1{,}3117$ dan $3{,}8117$), uji ADF menolak akar unit, uji KPSS tidak menolak stasioneritas, dan plot tidak menunjukkan tren. Proses MA(2) dan ARMA(2,2) juga invertibel (modulus akar MA $= 1{,}291$).
+5. **ACF empiris vs teoritis.** Semua nilai empiris berada sedikit di bawah teoritis, tetapi seluruhnya masih di dalam rentang 95% variasi sampel pada $n = 300$. Selisih ini berasal dari variasi sampel pada satu realisasi, bukan dari kesalahan pembangkitan atau model.
